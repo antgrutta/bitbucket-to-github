@@ -20,7 +20,10 @@ MIRROR="$TMP/bin/mirror.sh"
 
 # A gh that always fails, so no test can reach GitHub.
 printf '#!/bin/sh\nexit 1\n' >"$TMP/shim/gh"
-chmod +x "$TMP/shim/gh"
+# A git-lfs that only records how it was called.
+export LFS_LOG="$TMP/lfs.log"
+printf '#!/bin/sh\necho "$@" >>"$LFS_LOG"\n' >"$TMP/shim/git-lfs"
+chmod +x "$TMP/shim/gh" "$TMP/shim/git-lfs"
 export PATH="$TMP/shim:$PATH"
 
 unset AUTH BITBUCKET_USERNAME BITBUCKET_TOKEN GITHUB_TOKEN MIRROR_SSH_KEY \
@@ -284,7 +287,41 @@ test_lock() {
   echo "ok   lock"
 }
 
+test_lfs() {
+  local bb="$TMP/bitbucket/widget.git" gh="$TMP/github/widget.git" list="$TMP/list.txt" work
+  reset_world
+  seed_source "$bb"
+  git init -q --bare -b main "$gh"
+  echo "$bb $gh" >"$list"
+  local args=(to-github --yes --repos "$list" --mirror-dir "$TMP/cache")
+
+  : >"$LFS_LOG"
+  expect_exit 0 "${args[@]}"
+  [[ ! -s "$LFS_LOG" ]] || fail "git-lfs ran for a repo that does not use LFS"
+
+  MIRROR_LFS=always expect_exit 0 "${args[@]}"
+  grep -q 'fetch --all source' "$LFS_LOG" || fail "MIRROR_LFS=always did not fetch LFS objects"
+  grep -q 'push --all dest' "$LFS_LOG" || fail "MIRROR_LFS=always did not push LFS objects"
+
+  work=$(mktemp -d "$TMP/work.XXXXXX")
+  git clone -q "$bb" "$work" 2>/dev/null
+  echo '*.bin filter=lfs diff=lfs merge=lfs -text' >"$work/.gitattributes"
+  git -C "$work" add .gitattributes
+  git -C "$work" commit -qm lfs
+  git -C "$work" push -q origin main
+
+  : >"$LFS_LOG"
+  expect_exit 0 "${args[@]}"
+  grep -q 'push --all dest' "$LFS_LOG" || fail "auto mode did not detect filter=lfs"
+
+  : >"$LFS_LOG"
+  MIRROR_LFS=never expect_exit 0 "${args[@]}"
+  [[ ! -s "$LFS_LOG" ]] || fail "MIRROR_LFS=never still ran git-lfs"
+  echo "ok   git lfs"
+}
+
 test_round_trip_between_local_repos
+test_lfs
 test_url_resolution
 test_repo_list_and_dry_run
 test_guards
