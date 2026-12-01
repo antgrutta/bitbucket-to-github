@@ -18,6 +18,7 @@
 # MIRROR_LFS=always.
 #
 # Copy .env.example to .env and repos.txt.example to repos.txt.
+# Slug entries use HTTPS by default and fall back to SSH. See AUTH in .env.example.
 
 set -euo pipefail
 umask 077
@@ -72,10 +73,13 @@ Slug lines use BITBUCKET_WORKSPACE and GITHUB_ORG from the environment or .env.
 Two-field URL lines name the remotes themselves and must not contain passwords.
 
 Auth:
-  AUTH=ssh (default) uses git@bitbucket.org and git@github.com.
-  AUTH=https uses BITBUCKET_USERNAME plus BITBUCKET_TOKEN, and GITHUB_TOKEN
-  when it is set. Tokens stay in the askpass environment. They are not written
-  into the bare repo config.
+  AUTH=https (default) tries https://bitbucket.org and https://github.com
+  first, then falls back to git@bitbucket.org and git@github.com over ssh
+  when https cannot reach the repo.
+  AUTH=ssh uses ssh only.
+  HTTPS uses BITBUCKET_USERNAME plus BITBUCKET_TOKEN when set, and GITHUB_TOKEN
+  when set. Otherwise git uses its own credential helper. Tokens stay in the
+  askpass environment. They are not written into the bare repo config.
 
 The destination host must allow non-fast-forward updates and branch deletion
 for every mirrored ref. GitHub branch protection and Bitbucket branch
@@ -251,27 +255,42 @@ cache_dir_for() {
   fi
 }
 
+# slug_url HOST REPO SCHEME   (SCHEME is https or ssh)
 slug_url() {
-  local host="$1" repo="$2"
-  case "$host" in
-    bitbucket)
-      if [[ "$AUTH" == "https" ]]; then
-        printf 'https://bitbucket.org/%s/%s.git' "$BITBUCKET_WORKSPACE" "$repo"
-      else
-        printf 'git@bitbucket.org:%s/%s.git' "$BITBUCKET_WORKSPACE" "$repo"
-      fi
-      ;;
-    github)
-      if [[ "$AUTH" == "https" ]]; then
-        printf 'https://github.com/%s/%s.git' "$GITHUB_ORG" "$repo"
-      else
-        printf 'git@github.com:%s/%s.git' "$GITHUB_ORG" "$repo"
-      fi
-      ;;
-    *)
-      die "unknown host kind: $host"
-      ;;
+  local host="$1" repo="$2" scheme="$3"
+  case "$host:$scheme" in
+    bitbucket:https) printf 'https://bitbucket.org/%s/%s.git' "$BITBUCKET_WORKSPACE" "$repo" ;;
+    bitbucket:ssh) printf 'git@bitbucket.org:%s/%s.git' "$BITBUCKET_WORKSPACE" "$repo" ;;
+    github:https) printf 'https://github.com/%s/%s.git' "$GITHUB_ORG" "$repo" ;;
+    github:ssh) printf 'git@github.com:%s/%s.git' "$GITHUB_ORG" "$repo" ;;
+    *) die "unknown host or scheme: $host $scheme" ;;
   esac
+}
+
+# Prints the first URL for HOST/REPO that answers ls-remote. HTTPS is tried
+# first. SSH is the fallback. Bitbucket HTTPS is skipped without credentials,
+# because run_git would abort there.
+resolve_slug_url() {
+  local host="$1" repo="$2" url
+  if [[ "$AUTH" == "https" ]]; then
+    if [[ "$host" == "bitbucket" && ( -z "${BITBUCKET_USERNAME:-}" || -z "${BITBUCKET_TOKEN:-}" ) ]]; then
+      log "  no Bitbucket HTTPS credentials, using ssh for $repo"
+    else
+      url=$(slug_url "$host" "$repo" https)
+      if run_git "$url" ls-remote "$url" >/dev/null 2>&1; then
+        printf '%s' "$url"
+        return 0
+      fi
+      log "  https unreachable for $host:$repo, trying ssh"
+    fi
+  fi
+  url=$(slug_url "$host" "$repo" ssh)
+  if run_git "$url" ls-remote "$url" >/dev/null 2>&1; then
+    printf '%s' "$url"
+    return 0
+  fi
+  log "ERROR: neither https nor ssh can reach $host:$repo"
+  return 1
 }
 
 github_nwo_from_url() {
@@ -587,7 +606,7 @@ sync_lfs() {
 
 mirror_one() {
   local bb="$1" gh="$2" direct="$3"
-  local src_url dst_url cache label bb_label nwo branch
+  local src_url dst_url src_host src_repo dst_host dst_repo cache label bb_label nwo branch
   if [[ "$direct" == "1" ]]; then
     case "$DIRECTION" in
       to-github)
@@ -605,26 +624,29 @@ mirror_one() {
   else
     case "$DIRECTION" in
       to-github)
-        src_url=$(slug_url bitbucket "$bb")
-        dst_url=$(slug_url github "$gh")
+        src_host=bitbucket src_repo=$bb
+        dst_host=github dst_repo=$gh
         ;;
       to-bitbucket)
-        src_url=$(slug_url github "$gh")
-        dst_url=$(slug_url bitbucket "$bb")
+        src_host=github src_repo=$gh
+        dst_host=bitbucket dst_repo=$bb
         ;;
       *) die "unknown direction: $DIRECTION" ;;
     esac
+    # Preview only. The real URLs are resolved after any repo creation.
+    src_url=$(slug_url "$src_host" "$src_repo" "$AUTH")
+    dst_url=$(slug_url "$dst_host" "$dst_repo" "$AUTH")
     label=$bb
     bb_label="https://bitbucket.org/${BITBUCKET_WORKSPACE}/${bb}"
   fi
 
   cache=$(cache_dir_for "$bb")
   log "mirror $label"
-  log "  source:      $src_url"
-  log "  destination: $dst_url"
 
   if [[ "$DRY_RUN" -eq 1 ]]; then
-    log "  dry-run: no fetch or push"
+    log "  source:      $src_url"
+    log "  destination: $dst_url"
+    log "  dry-run: no fetch or push (https first, ssh fallback)"
     return 0
   fi
 
@@ -633,6 +655,13 @@ mirror_one() {
       ensure_github_repo "$nwo" "$bb_label" || return 1
     fi
   fi
+
+  if [[ "$direct" == "0" ]]; then
+    src_url=$(resolve_slug_url "$src_host" "$src_repo") || return 1
+    dst_url=$(resolve_slug_url "$dst_host" "$dst_repo") || return 1
+  fi
+  log "  source:      $src_url"
+  log "  destination: $dst_url"
 
   if [[ "$dst_url" == /* ]]; then
     local bare
@@ -738,13 +767,13 @@ load_env_file() {
 
 validate_config() {
   local i needs_slug=0
-  AUTH=${AUTH:-ssh}
+  AUTH=${AUTH:-https}
   GITHUB_VISIBILITY=${GITHUB_VISIBILITY:-private}
   CREATE_GITHUB_REPOS=${CREATE_GITHUB_REPOS:-1}
   MIRROR_LFS=${MIRROR_LFS:-auto}
   case "$AUTH" in
     ssh | https) ;;
-    *) die "AUTH must be ssh or https" ;;
+    *) die "AUTH must be https or ssh" ;;
   esac
   case "$GITHUB_VISIBILITY" in
     private | public | internal) ;;
@@ -773,9 +802,6 @@ validate_config() {
     [[ -n "${GITHUB_ORG:-}" ]] || die "GITHUB_ORG is required for slug entries"
     valid_slug "$BITBUCKET_WORKSPACE" || die "invalid BITBUCKET_WORKSPACE"
     valid_slug "$GITHUB_ORG" || die "invalid GITHUB_ORG"
-    if [[ "$AUTH" == "https" ]]; then
-      [[ -n "${BITBUCKET_USERNAME:-}" && -n "${BITBUCKET_TOKEN:-}" ]] || die "AUTH=https requires BITBUCKET_USERNAME and BITBUCKET_TOKEN"
-    fi
   fi
   if [[ -n "${BITBUCKET_USERNAME:-}" ]] && newline_in "$BITBUCKET_USERNAME"; then
     die "BITBUCKET_USERNAME must not contain a newline"
