@@ -132,10 +132,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-ensure_askpass() {
-  if [[ -n "$ASKPASS" && -x "$ASKPASS" ]]; then
-    return 0
-  fi
+# Creates the askpass helper git calls for HTTPS credentials. Call it from the
+# main shell, not a subshell, so cleanup can remove the file.
+make_askpass() {
   ASKPASS=$(mktemp "${TMPDIR:-/tmp}/mirror-askpass.XXXXXX")
   cat >"$ASKPASS" <<'EOF'
 #!/bin/sh
@@ -154,7 +153,6 @@ run_git() {
   case "$url" in
     https://github.com/* | http://github.com/*)
       if [[ -n "${GITHUB_TOKEN:-}" ]]; then
-        ensure_askpass
         GIT_ASKUSER=x-access-token GIT_ASKPASS_SECRET="$GITHUB_TOKEN" GIT_ASKPASS="$ASKPASS" \
           git -c credential.helper= "$@"
         return
@@ -164,7 +162,6 @@ run_git() {
       if [[ -z "${BITBUCKET_USERNAME:-}" || -z "${BITBUCKET_TOKEN:-}" ]]; then
         die "HTTPS Bitbucket requires BITBUCKET_USERNAME and BITBUCKET_TOKEN"
       fi
-      ensure_askpass
       GIT_ASKUSER="$BITBUCKET_USERNAME" GIT_ASKPASS_SECRET="$BITBUCKET_TOKEN" GIT_ASKPASS="$ASKPASS" \
         git -c credential.helper= "$@"
       return
@@ -611,6 +608,7 @@ main() {
   log "repos ${#ENTRIES[@]} from $REPOS_FILE"
   if [[ "$DRY_RUN" -eq 0 ]]; then
     acquire_lock
+    make_askpass
   fi
 
   for entry in "${ENTRIES[@]}"; do

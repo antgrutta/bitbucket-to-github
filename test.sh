@@ -178,10 +178,11 @@ test_url_resolution() {
   local args=(to-github --yes --repos "$TMP/slugs.txt" --mirror-dir "$TMP/cache")
 
   slug_world https-up
-  BITBUCKET_USERNAME=u BITBUCKET_TOKEN=t expect_exit 0 "${args[@]}"
+  BITBUCKET_USERNAME=u BITBUCKET_TOKEN=t GITHUB_TOKEN=t expect_exit 0 "${args[@]}"
   assert_out "source:      https://bitbucket.org/acme/widget.git"
   assert_out "destination: https://github.com/acme/widget.git"
   mirrored_to_github
+  ! compgen -G "$TMP/mirror-askpass.*" >/dev/null || fail "askpass temp file was left behind"
 
   slug_world https-up
   expect_exit 0 "${args[@]}"
