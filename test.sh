@@ -251,7 +251,11 @@ test_guards() {
   expect_exit 1 to-github --dry-run --repos "$TMP/missing.txt"
   assert_out "not found"
   expect_exit 1 to-github --dry-run --only nope --repos "$list"
-  assert_out "no repo matched"
+  assert_out "no repo matched --only nope"
+  refute_out "nopenope"
+  : >"$TMP/empty.txt"
+  expect_exit 1 to-github --dry-run --repos "$TMP/empty.txt"
+  assert_out "no repos listed"
 
   echo "a b c" >"$list"
   expect_exit 1 to-github --dry-run --repos "$list"
