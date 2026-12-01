@@ -1,0 +1,8 @@
+# One repo per line. Blank lines and # comments are ignored.
+#
+# Slug form. Second field is the GitHub repo name and defaults to the Bitbucket slug.
+# payments-api
+# legacy-billing billing
+#
+# URL form. Bitbucket remote first, GitHub remote second. No credentials in the URL.
+# git@bitbucket.org:acme/payments-api.git git@github.com:acme/payments-api.git
