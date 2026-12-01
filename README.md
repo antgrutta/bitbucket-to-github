@@ -1,4 +1,4 @@
-# bitbucket-to-github
+# Mirror Bitbucket to GitHub Repos
 
 `mirror.sh` copies git repos from Bitbucket Cloud to GitHub. Later, it copies them back from GitHub to Bitbucket. It is one bash script with nothing to install.
 
